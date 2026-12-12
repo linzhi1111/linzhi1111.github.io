@@ -3,7 +3,7 @@ name: 收集朋友投稿照片
 on:
   schedule:
     # 每 20 分钟一次（UTC），北京时间每小时的 00/20/40 分各跑一次
-    - cron: "3,23,43 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:        # 也可以在网页上手动点一下立刻跑
 
 permissions:
