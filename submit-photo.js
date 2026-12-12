@@ -215,7 +215,7 @@
       renderPreviews();
       if (nameInput) nameInput.value = "";
       if (noteInput) noteInput.value = "";
-      setStatus("已寄出 " + sent + " 张 ✧ 林智会收到邮件，挑中的照片就挂到树上。", "ok");
+      setStatus("已寄出 " + sent + " 张 ✧ 照片收到啦，挑中的会挂到树上。", "ok");
     }).catch(function (error) {
       var reason = error && error.message ? error.message : "";
       if (/activation/i.test(reason)) {
