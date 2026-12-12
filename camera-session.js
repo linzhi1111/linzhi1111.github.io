@@ -75,7 +75,7 @@
     fail(error) {
       this.stop();
       const messages = {
-        ModelLoadError: '相机可用，但手势模型加载失败；请检查网络能否访问 jsDelivr 和 Google 模型资源，再重新开启手势',
+        ModelLoadError: '相机可用，但手势模型还在加载（约 27MB，首次较慢）。请保持页面打开稍等，再点一次「开启手势魔法」',
         NotAllowedError: '摄像头未获授权；可在地址栏允许后重试',
         SecurityError: '浏览器限制了摄像头访问，请检查权限后重试',
         NotFoundError: '没有检测到摄像头，仍可使用鼠标互动',
