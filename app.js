@@ -474,14 +474,14 @@
     announce('圣诞树已回到原位');
   });
   const video = $('webcam'), overlay = $('landmarks'), overlayCtx = overlay.getContext('2d');
-  const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-  const VERSION = '0.10.32';
-  const visionBase = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`;
+  // 手势模型和识别库全部本地托管，国内网络无需访问 Google / jsDelivr。
+  const MODEL = './mediapipe/hand_landmarker.task';
+  const visionBase = './mediapipe';
   let visionFiles = null;
   async function loadModel(delegate = 'GPU') {
     let expired = false, timer;
     const loading = (async () => {
-      const { FilesetResolver, HandLandmarker } = await import(`${visionBase}/vision_bundle.mjs`);
+      const { FilesetResolver, HandLandmarker } = await import(/* @vite-ignore */ `${visionBase}/vision_bundle.mjs`);
       if (!visionFiles) visionFiles = await FilesetResolver.forVisionTasks(`${visionBase}/wasm`);
       const options = { baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'VIDEO', numHands: 1,
         minHandDetectionConfidence: .55, minHandPresenceConfidence: .55, minTrackingConfidence: .55 };
