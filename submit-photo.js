@@ -2,7 +2,8 @@
 (function () {
   "use strict";
 
-  var ENDPOINT = "https://formsubmit.co/ajax/1799738391@qq.com";
+  // 必须用普通端点：/ajax/ 端点会丢弃图片附件，只有普通端点才把照片附在邮件里。
+  var ENDPOINT = "https://formsubmit.co/1799738391@qq.com";
   var MAX_PHOTOS = 6;
   var BATCH_SIZE = 3;
   var MAX_SIDE = 1600;
@@ -166,15 +167,20 @@
     });
     return fetch(ENDPOINT, {
       method: "POST",
-      headers: { Accept: "application/json" },
+      headers: { Accept: "text/html,application/json" },
       body: form
     }).then(function (response) {
       return response.text().then(function (text) {
+        if (!response.ok) throw new Error("邮箱通道拒绝了这次投稿（" + response.status + "）");
+        if (/needs Activation/i.test(text)) {
+          throw new Error("This form needs Activation（投稿通道未激活）");
+        }
+        // 普通端点返回 HTML 感谢页（含 "submitted successfully"），ajax 端点返回 JSON。
+        if (/submitted successfully/i.test(text)) return true;
         var data = null;
         try { data = JSON.parse(text); } catch (error) { data = null; }
-        if (!response.ok) throw new Error("邮箱通道拒绝了这次投稿（" + response.status + "）");
         if (data && String(data.success) === "true") return true;
-        throw new Error((data && data.message) || "邮箱通道没有确认收到");
+        throw new Error("邮箱通道没有确认收到");
       });
     });
   }
