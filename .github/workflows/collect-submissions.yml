@@ -1,0 +1,47 @@
+name: 收集朋友投稿照片
+
+on:
+  schedule:
+    # 每 20 分钟一次（UTC），北京时间每小时的 00/20/40 分各跑一次
+    - cron: "3,23,43 * * * *"
+  workflow_dispatch:        # 也可以在网页上手动点一下立刻跑
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect-submissions
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取出仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 Pillow
+        run: python -m pip install --quiet --disable-pip-version-check pillow
+
+      - name: 从 QQ 邮箱收投稿
+        env:
+          QQ_IMAP_USER: 1799738391@qq.com
+          QQ_IMAP_PASS: ${{ secrets.QQ_IMAP_PASS }}
+        run: python tools/collect_submissions.py
+
+      - name: 有新照片就提交并发布
+        run: |
+          git config user.name "tree-submission-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add submissions.js tools/submissions.json tools/state.json
+          if git diff --cached --quiet; then
+            echo "没有新投稿，跳过提交"
+          else
+            git commit -m "auto: add friend photos from mailbox"
+            git push
+          fi
