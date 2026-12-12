@@ -494,7 +494,7 @@
       if (expired) { model.close(); throw new Error('模型加载超时'); }
       return model;
     })();
-    try { return await Promise.race([loading, new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(new Error('模型加载超时，请检查网络后重试')); }, 45000); })]); }
+    try { return await Promise.race([loading, new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(new Error('模型加载超时，请检查网络后重试')); }, 240000); })]); }
     finally { clearTimeout(timer); }
   }
   const cameraSession = new TreeCameraSession({
@@ -604,5 +604,23 @@
   addEventListener('pageshow', () => { if (!openedAsFile) cameraSession.restore(); });
   if (openedAsFile) explainLocalOpen(); else cameraSession.restore();
   requestAnimationFrame(render);
+
+  // 后台预热：一进网站就开始下载手势模型与 wasm（约 27MB），
+  // 让朋友点「开启手势魔法」时模型多半已就绪。失败也不影响其他功能。
+  if (!openedAsFile && 'requestIdleCallback' in window) {
+    const warmUp = async () => {
+      try {
+        const urls = [
+          './mediapipe/vision_bundle.mjs',
+          './mediapipe/hand_landmarker.task',
+          './mediapipe/wasm/vision_wasm_internal.wasm'
+        ];
+        await Promise.all(urls.map(u => fetch(u, { priority: 'low' }).catch(() => {})));
+        const mod = await import(/* @vite-ignore */ './mediapipe/vision_bundle.mjs').catch(() => null);
+        if (mod && !visionFiles) visionFiles = await mod.FilesetResolver.forVisionTasks('./mediapipe/wasm').catch(() => null);
+      } catch (e) { /* 预热失败无所谓 */ }
+    };
+    requestIdleCallback(warmUp, { timeout: 3000 });
+  }
   }
 })();
