@@ -1,11 +1,8 @@
-/* 好友投稿：在网页里选照片 → 压缩 → 发到林智的邮箱。全程不依赖任何后端。 */
+/* 好友投稿：在网页里选照片 → 压缩 → 经云函数上传到云存储并入库（校验在云端）。 */
 (function () {
   "use strict";
 
-  // 必须用普通端点：/ajax/ 端点会丢弃图片附件，只有普通端点才把照片附在邮件里。
-  var ENDPOINT = "https://formsubmit.co/1799738391@qq.com";
   var MAX_PHOTOS = 6;
-  var BATCH_SIZE = 3;
   var MAX_SIDE = 1600;
   var TARGET_BYTES = 380 * 1024;
 
@@ -152,82 +149,50 @@
     });
   }
 
-  function postBatch(batch, meta, batchIndex, batchTotal) {
-    var form = new FormData();
-    var subjectName = meta.name ? meta.name : "匿名朋友";
-    form.append("_subject", "圣诞树投稿 · " + subjectName + (batchTotal > 1 ? " · 第" + batchIndex + "批" : ""));
-    form.append("_template", "table");
-    form.append("_captcha", "false");
-    form.append("投稿人", subjectName);
-    if (meta.note) form.append("想说的话", meta.note);
-    form.append("照片张数", String(batch.length));
-    form.append("投稿时间", new Date().toLocaleString("zh-CN"));
-    batch.forEach(function (item, index) {
-      form.append("photo" + (index + 1), item.blob, "photo-" + (index + 1) + ".jpg");
-    });
-    return fetch(ENDPOINT, {
-      method: "POST",
-      headers: { Accept: "text/html,application/json" },
-      body: form
-    }).then(function (response) {
-      return response.text().then(function (text) {
-        if (!response.ok) throw new Error("邮箱通道拒绝了这次投稿（" + response.status + "）");
-        if (/needs Activation/i.test(text)) {
-          throw new Error("This form needs Activation（投稿通道未激活）");
-        }
-        // 普通端点返回 HTML 感谢页（含 "submitted successfully"），ajax 端点返回 JSON。
-        if (/submitted successfully/i.test(text)) return true;
-        var data = null;
-        try { data = JSON.parse(text); } catch (error) { data = null; }
-        if (data && String(data.success) === "true") return true;
-        throw new Error("邮箱通道没有确认收到");
-      });
+  function blobToDataURI(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(reader.result); };
+      reader.onerror = function () { reject(new Error("照片读取失败，换一张试试")); };
+      reader.readAsDataURL(blob);
     });
   }
 
-  function send() {
+  async function send() {
     if (busy || items.length === 0) return;
-    var meta = {
-      name: (nameInput && nameInput.value.trim().slice(0, 20)) || "",
-      note: (noteInput && noteInput.value.trim().slice(0, 60)) || ""
-    };
-    var batches = [];
-    for (var i = 0; i < items.length; i += BATCH_SIZE) batches.push(items.slice(i, i + BATCH_SIZE));
+    var nickname = (nameInput && nameInput.value.trim().slice(0, 20)) || "";
+    var message = (noteInput && noteInput.value.trim().slice(0, 60)) || "";
 
     busy = true;
     sendButton.disabled = true;
     chooseButton.disabled = true;
 
-    var sent = 0;
-    var chain = Promise.resolve();
-    batches.forEach(function (batch, index) {
-      chain = chain
-        .then(function () {
-          setStatus("正在寄出 " + (index + 1) + "/" + batches.length + " 批…");
-          return postBatch(batch, meta, index + 1, batches.length);
-        })
-        .then(function () { sent += batch.length; });
-    });
+    try {
+      var cloud = globalThis.CloudPhotos;
+      if (!cloud) throw new Error("云端投稿还没准备好，请稍后再试");
+      var photos = [];
+      for (var i = 0; i < items.length; i += 1) {
+        setStatus("正在准备第 " + (i + 1) + " / " + items.length + " 张…");
+        photos.push({ image: await blobToDataURI(items[i].blob), nickname: nickname, message: message });
+      }
+      setStatus("正在上传 " + photos.length + " 张…");
+      var result = await cloud.submitPhotos(photos);
+      var accepted = (result && typeof result.accepted === "number") ? result.accepted : photos.length;
 
-    chain.then(function () {
       items.forEach(function (item) { URL.revokeObjectURL(item.url); });
       items = [];
       renderPreviews();
       if (nameInput) nameInput.value = "";
       if (noteInput) noteInput.value = "";
-      setStatus("已寄出 " + sent + " 张 ✧ 照片收到啦，挑中的会挂到树上。", "ok");
-    }).catch(function (error) {
+      setStatus("已寄出 " + accepted + " 张 ✧ 照片收到啦，挑中的会挂到树上。", "ok");
+    } catch (error) {
       var reason = error && error.message ? error.message : "";
-      if (/activation/i.test(reason)) {
-        setStatus("这个地址的投稿通道还没激活（本地预览会这样）。请直接在正式网址里投稿。", "warn");
-      } else {
-        setStatus("发送失败：" + (reason || "网络不稳定") + "。请再点一次「寄出照片」。", "warn");
-      }
-    }).then(function () {
+      setStatus("发送失败：" + (reason || "网络不稳定") + "。请再点一次「寄出照片」。", "warn");
+    } finally {
       busy = false;
       chooseButton.disabled = false;
       refreshButtons();
-    });
+    }
   }
 
   openButton.addEventListener("click", function () {

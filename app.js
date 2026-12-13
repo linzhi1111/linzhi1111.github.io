@@ -160,6 +160,27 @@
     rebuildBackdrop();
   }
   addEventListener('resize', resize); resize(); makeSprites();
+  // 云端投稿照片：先等本地照片就绪，再拉取云端投稿并定时增量刷新（每 30 秒）。
+  let cloudSyncAt = 0;
+  let cloudSyncing = false;
+  async function syncCloudPhotos() {
+    if (cloudSyncing || typeof globalThis.CloudPhotos === 'undefined') return;
+    cloudSyncing = true;
+    try {
+      await globalThis.CloudPhotos.ready();
+      const { photos, serverTime } = await globalThis.CloudPhotos.listPhotos(cloudSyncAt);
+      if (serverTime) cloudSyncAt = serverTime;
+      if (Array.isArray(photos) && photos.length) await photoOrnaments.mergeRemote(photos);
+    } catch (error) {
+      console.warn('[cloud] 拉取投稿照片失败：', error && error.message);
+    } finally {
+      cloudSyncing = false;
+    }
+  }
+  if (photoOrnaments && typeof photoOrnaments.ready === 'object') {
+    Promise.resolve(photoOrnaments.ready).then(syncCloudPhotos).catch(() => {});
+  }
+  setInterval(syncCloudPhotos, 30000);
   function project(x, y, z, yaw) {
     const rx = x * Math.cos(yaw) + z * Math.sin(yaw);
     const rz = -x * Math.sin(yaw) + z * Math.cos(yaw);

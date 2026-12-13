@@ -8,11 +8,18 @@
   const MAX = 60, KEY = 'christmas-photo-ornaments-v1';
   const defaults = sharedPhotos ? validate(sharedPhotos) : [];
   const isRetiredPreset = p => /^photos\/ornament-[1-5]\.jpg$/.test(p?.src || '');
+  // 照片地址：本地为 data URI，云端投稿照片为 https 直链。
+  function validSrc(src) {
+    if (typeof src !== 'string') return false;
+    if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(src) && src.length < 200000) return true;
+    if (/^https:\/\/.+/i.test(src) && src.length < 2000) return true;
+    return false;
+  }
   function validate(value) {
     if (!Array.isArray(value) || value.length > MAX) throw new Error('照片记录无效');
     const seen = new Set();
     return value.map(p => {
-      if (!p || typeof p.id !== 'string' || !p.id || p.id.length > 100 || seen.has(p.id) || typeof p.name !== 'string' || typeof p.src !== 'string' || !(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(p.src) && p.src.length < 200000)) throw new Error('照片记录无效');
+      if (!p || typeof p.id !== 'string' || !p.id || p.id.length > 100 || seen.has(p.id) || typeof p.name !== 'string' || !validSrc(p.src)) throw new Error('照片记录无效');
       seen.add(p.id); return { id: p.id, name: p.name.slice(0, 120), src: p.src };
     });
   }
@@ -245,7 +252,7 @@
     let album;
     try { album = repository(); } catch { album = { load: async () => defaults, save: async () => { throw new Error('本地存储不可用'); } }; }
     async function save() {
-      try { await album.save(entries.map(({ id, name, src }) => ({ id, name, src }))); return true; }
+      try { await album.save(entries.filter(e => !e.remote).map(({ id, name, src }) => ({ id, name, src }))); return true; }
       catch { status('浏览器未能保存改动，刷新后可能恢复旧照片。可删除一些照片后重试。'); announce('照片已显示，但本次改动未能保存'); return false; }
     }
     function show(id, source = sourceFrame(id)) {
@@ -328,6 +335,31 @@
       update();
       if (entries.length < records.length) status('部分照片未能载入，请刷新重试，或重新添加对应照片。');
       else status(entries.length ? '照片仅保存在当前浏览器，可用手势或点相框查看。' : '选几张喜欢的照片，挂上你的圣诞树。');
+    }
+    // 合并云端投稿照片：按 id 去重；已存在但地址变化（临时 URL 刷新）则更新；都不写入本地相册。
+    async function mergeRemote(records) {
+      if (!Array.isArray(records) || !records.length) return 0;
+      const version = ++generation;
+      const byId = new Map(entries.map(e => [e.id, e]));
+      const targets = [];
+      for (const r of records) {
+        if (!r || typeof r.id !== 'string' || !r.id || typeof r.name !== 'string' || !validSrc(r.src)) continue;
+        const existing = byId.get(r.id);
+        if (existing && existing.src === r.src) continue;
+        targets.push({ id: r.id, name: r.name.slice(0, 120), src: r.src, remote: true });
+      }
+      if (!targets.length) { update(); return 0; }
+      const results = await Promise.allSettled(targets.map(async p => ({ ...p, image: await loadImage(p.src) })));
+      if (version !== generation) return 0;
+      let added = 0;
+      for (const r of results) {
+        if (r.status !== 'fulfilled') continue;
+        const p = r.value;
+        const idx = entries.findIndex(e => e.id === p.id);
+        if (idx >= 0) entries[idx] = p; else { entries.push(p); added++; }
+      }
+      update();
+      return added;
     }
     let browsing = false;
     function setManagerMode(browse) {
@@ -508,7 +540,7 @@
         ctx.fillText(nearest ? '第 ' + (entries.indexOf(nearest.entry) + 1) + ' 张 · 食指保持半秒打开' : '把照片移到中央 · 捏合放大 / 收指捏住拖动', x, y + 43); ctx.restore();
       }
     }
-    return { ready, draw, handleGesture, resetGesture, isViewing: () => preview.open, openAt(x, y) { const id = hitTest(frames, x, y); return id ? show(id) : false; } };
+    return { ready, draw, handleGesture, resetGesture, isViewing: () => preview.open, openAt(x, y) { const id = hitTest(frames, x, y); return id ? show(id) : false; }, mergeRemote };
   }
   return { MAX, KEY, defaults, validate, encodeAlbum, decodeAlbum, mergeAlbum, repository, clipboardImages, position, contain, hitTest, frontmost, centerTarget, layout, previewTransform, swipeDirection, HandSwipe, create };
 });
