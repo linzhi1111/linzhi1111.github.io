@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f7f6f2">
+    <meta name="description" content="一个安静、轻巧的个人知识库。记录想法，整理经验，随时检索。">
+    <link rel="icon" href="data:,">
+    <title>知间 — 个人知识库</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="知识库导航">
+        <a class="brand" href="#" data-action="home" aria-label="知间首页">
+          <span class="brand-mark" aria-hidden="true">知</span>
+          <span>
+            <strong>知间</strong>
+            <small>PERSONAL KNOWLEDGE</small>
+          </span>
+        </a>
+
+        <button class="new-entry-button" type="button" data-action="new">
+          <span aria-hidden="true">＋</span> 写一条笔记
+        </button>
+
+        <nav class="primary-nav" aria-label="主要导航">
+          <button class="nav-link is-active" type="button" data-action="home">
+            <span class="nav-icon" aria-hidden="true">▦</span>
+            <span>所有条目</span>
+            <span class="nav-count" id="entry-count">0</span>
+          </button>
+          <div class="nav-heading">知识分类</div>
+          <div id="category-list"></div>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="storage-note">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>内容保存在当前浏览器</span>
+          </div>
+          <button class="text-button" type="button" data-action="export">导出知识库 <span aria-hidden="true">↗</span></button>
+          <label class="text-button import-button">
+            导入备份 <span aria-hidden="true">↙</span>
+            <input id="import-file" type="file" accept="application/json,.json" hidden>
+          </label>
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <header class="topbar">
+          <div class="breadcrumb"><span>我的空间</span><span aria-hidden="true">/</span><strong id="current-location">知识总览</strong></div>
+          <label class="search-box">
+            <span aria-hidden="true">⌕</span>
+            <input id="search-input" type="search" placeholder="搜索标题、内容或标签…" autocomplete="off">
+            <kbd>⌘ K</kbd>
+          </label>
+          <button class="avatar" type="button" aria-label="个人知识库">知</button>
+        </header>
+
+        <main id="main-content" class="main-content" tabindex="-1"></main>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+      </div>
+    </div>
+  </body>
+</html>
