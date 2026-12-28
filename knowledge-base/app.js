@@ -1,43 +1,6 @@
 const STORAGE_KEY = "zhijian-knowledge-base-v1";
 
-const starterArticles = [
-  {
-    id: "welcome",
-    title: "把零散想法，整理成可复用的知识",
-    category: "使用指南",
-    tags: ["知识管理", "开始使用"],
-    summary: "知识库不是囤积资料的仓库，而是让重要信息在需要时找得到、用得上的地方。",
-    content: "从一个具体问题开始记录，而不是先搭一套复杂分类。\n\n每条笔记尽量写清楚背景、结论和下一步。以后遇到相似问题时，这些上下文会比单独的一句话更有用。\n\n可以先把灵感、阅读摘录、工作方法分别放进不同分类。分类不必一次定好，随着内容增加再调整就行。",
-    updatedAt: "2026-12-28T09:00:00.000Z",
-  },
-  {
-    id: "weekly-review",
-    title: "每周回顾：让记录真正变成经验",
-    category: "工作方法",
-    tags: ["复盘", "习惯"],
-    summary: "用一个轻量的周回顾，把散落的记录串成经验，顺手整理下一周的重点。",
-    content: "每周留出十分钟，回答三个问题：\n\n1. 这周什么事情进展顺利？\n2. 哪件事让我卡住了，我学到了什么？\n3. 下周最值得优先完成的一件事是什么？\n\n把答案记在这里即可。持续一段时间后，回头查看这些记录，会更容易发现自己的工作规律。",
-    updatedAt: "2026-12-25T09:00:00.000Z",
-  },
-  {
-    id: "reading-notes",
-    title: "阅读笔记：从摘录走向自己的理解",
-    category: "阅读笔记",
-    tags: ["阅读", "笔记"],
-    summary: "不只保存原文，也补上一句自己的解释、疑问或实际应用场景。",
-    content: "记录一段内容时，可以用下面的结构：\n\n核心观点：作者最想表达什么？\n我的理解：这和我已有的经验有什么联系？\n可以应用：我准备把它用在哪个具体场景？\n\n如果暂时没有想法，先记下来源和关键词，之后再回来补充也可以。",
-    updatedAt: "2026-12-20T09:00:00.000Z",
-  },
-  {
-    id: "capture-ideas",
-    title: "灵感收集：先捕捉，再整理",
-    category: "灵感",
-    tags: ["灵感", "收集"],
-    summary: "灵感出现时先快速记下来，避免为了找分类而打断思路。",
-    content: "记录灵感时，先写下最原始的一句话，再补充触发它的场景。暂时不确定归属也没关系，可以先放进“灵感”分类。\n\n每隔一段时间浏览一次，把仍然有价值的想法整理成独立条目；过时的内容可以归档或删除。",
-    updatedAt: "2026-12-18T09:00:00.000Z",
-  },
-];
+const starterArticles = [];
 
 const main = document.querySelector("#main-content");
 const categoryList = document.querySelector("#category-list");
@@ -46,6 +9,7 @@ const locationLabel = document.querySelector("#current-location");
 const searchInput = document.querySelector("#search-input");
 const toast = document.querySelector("#toast");
 const importFile = document.querySelector("#import-file");
+const importDocInput = document.querySelector("#import-doc-input");
 
 let articles = loadArticles();
 let activeView = { type: "home", category: "" };
@@ -198,10 +162,15 @@ function renderHome() {
       element("p", "", searchTerm ? "试试其他关键词，或清空搜索重新浏览。" : "先记下一个想法、经验或有用的信息，让知识库从这里开始。"),
     );
     if (!searchTerm) {
+      const actions = element("div", "empty-actions");
       const create = element("button", "primary-button", "写下第一条");
       create.type = "button";
       create.dataset.action = "new";
-      empty.append(create);
+      const importDoc = element("button", "secondary-button", "导入文件");
+      importDoc.type = "button";
+      importDoc.dataset.action = "import-doc";
+      actions.append(create, importDoc);
+      empty.append(actions);
     }
     main.append(empty);
     return;
@@ -380,6 +349,44 @@ async function importArticles(file) {
   }
 }
 
+async function importDocFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  const now = new Date().toISOString();
+  const added = [];
+  for (const file of files) {
+    try {
+      const content = (await file.text()).trim();
+      if (!content) continue;
+      const title = file.name.replace(/\.[^.]+$/, "").trim() || "未命名文件";
+      added.push({
+        id: createId(),
+        title,
+        category: "未分类",
+        tags: [],
+        summary: content.replace(/\s+/g, " ").slice(0, 120),
+        content,
+        updatedAt: now,
+      });
+    } catch (error) {
+      showToast(`读取“${file.name}”失败：${error.message}`, true);
+    }
+  }
+  if (!added.length) {
+    showToast("没有可导入的文本内容", true);
+    return;
+  }
+  const previous = articles;
+  articles = [...added, ...articles];
+  if (saveArticles()) {
+    navigate({ type: "home", category: "" });
+    showToast(`已导入 ${added.length} 个文件，可在条目里编辑分类`);
+  } else {
+    articles = previous;
+    render();
+  }
+}
+
 document.addEventListener("click", (event) => {
   const control = event.target.closest("[data-action]");
   if (!control) return;
@@ -413,6 +420,8 @@ document.addEventListener("click", (event) => {
     }
   } else if (action === "export") {
     exportArticles();
+  } else if (action === "import-doc") {
+    importDocInput.click();
   }
 });
 
@@ -437,6 +446,11 @@ document.addEventListener("keydown", (event) => {
 importFile.addEventListener("change", (event) => {
   const [file] = event.target.files;
   if (file) importArticles(file);
+});
+
+importDocInput.addEventListener("change", (event) => {
+  if (event.target.files.length) importDocFiles(event.target.files);
+  event.target.value = "";
 });
 
 render();
