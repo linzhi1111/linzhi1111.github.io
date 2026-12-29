@@ -76,7 +76,39 @@ function saveAiConfig(config) {
 }
 
 function normalizeBaseUrl(url) {
-  return url.trim().replace(/\/+$/, "");
+  return url
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/(?:chat\/completions|models)$/i, "");
+}
+
+function getBaseUrlCandidates(url) {
+  const base = normalizeBaseUrl(url);
+  if (!base) return [];
+  // 已经是版本路径（/v1、/v2 等）就直接用；否则优先补 /v1，再退回原路径。
+  if (/\/v\d+$/i.test(base)) return [base];
+  return [`${base}/v1`, base];
+}
+
+async function fetchWithBaseFallback(baseUrl, endpoint, options) {
+  const candidates = getBaseUrlCandidates(baseUrl);
+  if (!candidates.length) throw new Error("请先填写 Base URL");
+  let lastError;
+  for (const base of candidates) {
+    let res;
+    try {
+      res = await fetch(`${base}${endpoint}`, options);
+    } catch (error) {
+      throw new Error(`无法连接服务（${error.message}）。请检查地址，以及该服务是否允许浏览器跨域访问。`);
+    }
+    // 只有 404/405 才换路径；401/403 等说明接口已找到，直接交给上层展示鉴权错误。
+    if (res.status === 404 || res.status === 405) {
+      lastError = new Error(`HTTP ${res.status}`);
+      continue;
+    }
+    return { res, baseUrl: base };
+  }
+  throw new Error(`未找到接口（${lastError?.message || "路径不匹配"}），请检查 Base URL`);
 }
 
 function element(tag, className, text) {
@@ -468,10 +500,18 @@ async function fetchAiModels() {
   const button = document.querySelector("#ai-fetch-models");
   if (button) { button.disabled = true; button.textContent = "拉取中…"; }
   try {
-    const res = await fetch(`${baseUrl}/models`, {
+    const { res, baseUrl: resolvedBase } = await fetchWithBaseFallback(aiConfig.baseUrl, "/models", {
       headers: { Authorization: `Bearer ${apiKey}` },
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const err = await res.json();
+        if (err?.error?.message) detail = err.error.message;
+        else if (err?.message) detail = err.message;
+      } catch {}
+      throw new Error(detail);
+    }
     const data = await res.json();
     const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
     aiModels = rawList.map((item) => item.id).filter((id) => typeof id === "string").sort((a, b) => a.localeCompare(b));
@@ -489,7 +529,14 @@ async function fetchAiModels() {
     if (modelInput && !modelInput.value.trim() && aiModels.length) {
       modelInput.value = aiConfig.model && aiModels.includes(aiConfig.model) ? aiConfig.model : aiModels[0];
     }
-    showToast(`已拉取 ${aiModels.length} 个模型`);
+    if (resolvedBase !== baseUrl) {
+      aiConfig.baseUrl = resolvedBase;
+      const baseInput = document.querySelector("#field-ai-base");
+      if (baseInput) baseInput.value = resolvedBase;
+      showToast(`已拉取 ${aiModels.length} 个模型，Base URL 已自动适配`);
+    } else {
+      showToast(`已拉取 ${aiModels.length} 个模型`);
+    }
   } catch (error) {
     showToast(`拉取模型失败：${error.message}`, true);
   } finally {
@@ -519,7 +566,7 @@ async function askAi(question) {
   const context = buildKnowledgeContext(question);
   const systemPrompt = "你是个人知识库的问答助手。只能依据下面【知识库内容】回答用户的问题，禁止编造、禁止使用知识库以外的信息。用通俗易懂的大白话回答，尽量简洁清楚。如果【知识库内容】里没有能回答该问题的对应内容，就只回复这一句话：没有找到对应记录。不要补充任何解释或其它文字。";
   try {
-    const res = await fetch(`${normalizeBaseUrl(cfg.baseUrl)}/chat/completions`, {
+    const { res, baseUrl: resolvedBase } = await fetchWithBaseFallback(cfg.baseUrl, "/chat/completions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -534,6 +581,11 @@ async function askAi(question) {
         ],
       }),
     });
+    if (resolvedBase !== normalizeBaseUrl(cfg.baseUrl)) {
+      aiConfig.baseUrl = resolvedBase;
+      const baseInput = document.querySelector("#field-ai-base");
+      if (baseInput) baseInput.value = resolvedBase;
+    }
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
       try {
