@@ -1,4 +1,5 @@
 const STORAGE_KEY = "zhijian-knowledge-base-v1";
+const AI_CONFIG_KEY = "zhijian-ai-config-v1";
 
 const starterArticles = [];
 
@@ -12,6 +13,9 @@ const importFile = document.querySelector("#import-file");
 const importDocInput = document.querySelector("#import-doc-input");
 
 let articles = loadArticles();
+let aiConfig = loadAiConfig();
+let aiModels = [];
+let aiHistory = [];
 let activeView = { type: "home", category: "" };
 let searchTerm = "";
 let toastTimer;
@@ -45,6 +49,36 @@ function saveArticles() {
   }
 }
 
+function loadAiConfig() {
+  try {
+    const stored = localStorage.getItem(AI_CONFIG_KEY);
+    if (!stored) return { baseUrl: "", apiKey: "", model: "" };
+    const parsed = JSON.parse(stored);
+    return {
+      baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
+      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+      model: typeof parsed.model === "string" ? parsed.model : "",
+    };
+  } catch {
+    return { baseUrl: "", apiKey: "", model: "" };
+  }
+}
+
+function saveAiConfig(config) {
+  try {
+    localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(config));
+    aiConfig = config;
+    return true;
+  } catch (error) {
+    showToast(`保存 AI 配置失败：${error.message}`, true);
+    return false;
+  }
+}
+
+function normalizeBaseUrl(url) {
+  return url.trim().replace(/\/+$/, "");
+}
+
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -76,7 +110,10 @@ function render() {
   countLabel.textContent = String(articles.length);
   renderCategories();
 
-  if (activeView.type === "editor") {
+  if (activeView.type === "ai") {
+    locationLabel.textContent = "AI 问答";
+    renderAi();
+  } else if (activeView.type === "editor") {
     locationLabel.textContent = activeView.articleId ? "编辑条目" : "新建条目";
     renderEditor(activeView.articleId);
   } else if (activeView.type === "article") {
@@ -387,6 +424,260 @@ async function importDocFiles(fileList) {
   }
 }
 
+function buildKnowledgeContext(question) {
+  const tokenize = (text) => {
+    const tokens = [];
+    for (const seg of text.toLocaleLowerCase().split(/[\s,，。！？?、;；:：/\\()（）"'“”‘’]+/).filter(Boolean)) {
+      if (/[\u4e00-\u9fa5]/.test(seg)) {
+        const clean = seg.replace(/[^\u4e00-\u9fa5a-z0-9]/g, "");
+        if (clean.length <= 4) tokens.push(clean);
+        else for (let i = 0; i < clean.length - 1; i++) tokens.push(clean.slice(i, i + 2));
+      } else if (seg.length >= 2) {
+        tokens.push(seg);
+      }
+    }
+    return tokens;
+  };
+  const queryTokens = [...new Set(tokenize(question))];
+  const score = (article) => {
+    const hay = [article.title, article.category, article.summary || "", article.content, ...article.tags].join(" ").toLocaleLowerCase();
+    let hits = 0;
+    for (const token of queryTokens) if (hay.includes(token)) hits += 1;
+    return hits;
+  };
+  const ranked = [...articles].sort((a, b) => score(b) - score(a) || new Date(b.updatedAt) - new Date(a.updatedAt));
+  const budget = 24000;
+  const parts = [];
+  let used = 0;
+  for (const article of ranked) {
+    const block = `【${article.title}】\n分类：${article.category}\n${article.content}`;
+    if (used + block.length > budget && parts.length) break;
+    parts.push(block);
+    used += block.length;
+  }
+  return parts.join("\n\n---\n\n");
+}
+
+async function fetchAiModels() {
+  const baseUrl = normalizeBaseUrl(aiConfig.baseUrl);
+  const apiKey = aiConfig.apiKey.trim();
+  if (!baseUrl || !apiKey) {
+    showToast("请先填写 Base URL 和 API Key", true);
+    return;
+  }
+  const button = document.querySelector("#ai-fetch-models");
+  if (button) { button.disabled = true; button.textContent = "拉取中…"; }
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+    aiModels = rawList.map((item) => item.id).filter((id) => typeof id === "string").sort((a, b) => a.localeCompare(b));
+    if (!aiModels.length) throw new Error("服务未返回模型列表");
+    const list = document.querySelector("#ai-model-options");
+    if (list) {
+      list.replaceChildren();
+      for (const id of aiModels) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        list.append(opt);
+      }
+    }
+    const modelInput = document.querySelector("#field-ai-model");
+    if (modelInput && !modelInput.value.trim() && aiModels.length) {
+      modelInput.value = aiConfig.model && aiModels.includes(aiConfig.model) ? aiConfig.model : aiModels[0];
+    }
+    showToast(`已拉取 ${aiModels.length} 个模型`);
+  } catch (error) {
+    showToast(`拉取模型失败：${error.message}`, true);
+  } finally {
+    if (button) { button.disabled = false; button.textContent = "拉取模型"; }
+  }
+}
+
+async function askAi(question) {
+  aiHistory.push({ role: "user", text: question });
+  aiHistory.push({ role: "assistant", text: "思考中…", pending: true });
+  renderAiChat();
+
+  const noMatch = "没有找到对应记录";
+  if (!articles.length) {
+    aiHistory[aiHistory.length - 1] = { role: "assistant", text: noMatch };
+    renderAiChat();
+    return;
+  }
+
+  const cfg = aiConfig;
+  if (!cfg.baseUrl.trim() || !cfg.apiKey.trim() || !cfg.model.trim()) {
+    aiHistory[aiHistory.length - 1] = { role: "assistant", text: "请先在上方填写并保存 Base URL、API Key 和模型。", isError: true };
+    renderAiChat();
+    return;
+  }
+
+  const context = buildKnowledgeContext(question);
+  const systemPrompt = "你是个人知识库的问答助手。只能依据下面【知识库内容】回答用户的问题，禁止编造、禁止使用知识库以外的信息。用通俗易懂的大白话回答，尽量简洁清楚。如果【知识库内容】里没有能回答该问题的对应内容，就只回复这一句话：没有找到对应记录。不要补充任何解释或其它文字。";
+  try {
+    const res = await fetch(`${normalizeBaseUrl(cfg.baseUrl)}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.apiKey.trim()}`,
+      },
+      body: JSON.stringify({
+        model: cfg.model.trim(),
+        temperature: 0.2,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: `【知识库内容】\n${context}\n\n【我的问题】\n${question}` },
+        ],
+      }),
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const err = await res.json();
+        if (err?.error?.message) detail = err.error.message;
+      } catch {}
+      throw new Error(detail);
+    }
+    const data = await res.json();
+    const answer = data?.choices?.[0]?.message?.content?.trim();
+    aiHistory[aiHistory.length - 1] = { role: "assistant", text: answer || noMatch };
+  } catch (error) {
+    aiHistory[aiHistory.length - 1] = { role: "assistant", text: `请求失败：${error.message}`, isError: true };
+  }
+  renderAiChat();
+}
+
+function renderAiChat() {
+  const chat = document.querySelector("#ai-chat");
+  if (!chat) return;
+  chat.replaceChildren();
+  for (const item of aiHistory) {
+    const msg = element("div", `ai-msg ${item.role}${item.isError ? " is-error" : ""}`);
+    msg.append(element("span", "ai-msg-label", item.role === "user" ? "我" : "AI"));
+    msg.append(element("div", "ai-msg-bubble", item.text));
+    chat.append(msg);
+  }
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function renderAi() {
+  main.replaceChildren();
+  const page = element("section", "ai-page");
+  const back = element("button", "back-link", "← 返回知识总览");
+  back.type = "button";
+  back.dataset.action = "home";
+
+  page.append(
+    back,
+    element("h1", "", "问知识库"),
+    element("p", "ai-intro", "把你导入的文件和笔记当作资料，直接用大白话提问。答案只依据库里的内容；找不到就回复「没有找到对应记录」。"),
+  );
+
+  const config = element("section", "ai-config");
+  const head = element("div", "ai-config-head");
+  head.append(element("strong", "", "模型连接设置"));
+  const saved = aiConfig.baseUrl && aiConfig.apiKey && aiConfig.model;
+  head.append(element("span", "ai-saved-badge", saved ? "已保存，下次打开自动读取" : "尚未配置"));
+  config.append(head);
+
+  const grid = element("div", "ai-config-grid");
+  const baseField = createField("Base URL", "ai-base", "text", aiConfig.baseUrl, "例如：https://api.deepseek.com/v1");
+  const keyField = createField("API Key", "ai-key", "text", aiConfig.apiKey, "填写服务商提供的 API Key");
+  keyField.input.type = "password";
+  keyField.input.autocomplete = "off";
+  grid.append(baseField.field, keyField.field);
+  config.append(grid);
+
+  const row = element("div", "ai-config-row");
+  const modelField = createField("模型", "ai-model", "text", aiConfig.model, "点「拉取模型」选择，或手动填写模型名");
+  const modelDatalist = document.createElement("datalist");
+  modelDatalist.id = "ai-model-options";
+  modelField.input.setAttribute("list", "ai-model-options");
+  modelField.field.append(modelDatalist);
+  for (const id of aiModels) {
+    const opt = document.createElement("option");
+    opt.value = id;
+    modelDatalist.append(opt);
+  }
+  const fetchBtn = element("button", "ai-inline-button", "拉取模型");
+  fetchBtn.type = "button";
+  fetchBtn.id = "ai-fetch-models";
+  const saveBtn = element("button", "ai-primary-button", "保存配置");
+  saveBtn.type = "button";
+  row.append(modelField.field, fetchBtn, saveBtn);
+  config.append(row);
+
+  config.append(element("p", "ai-config-note", "密钥只保存在你当前浏览器，不会写入网站代码或上传到别处；换设备或换浏览器需重新填写。"));
+  page.append(config);
+
+  const chat = element("div", "ai-chat");
+  chat.id = "ai-chat";
+  page.append(chat);
+
+  const askForm = element("form", "ai-ask-form");
+  const input = document.createElement("textarea");
+  input.id = "ai-question";
+  input.placeholder = "针对知识库里的内容提个问题，例如：……的核心观点是什么？";
+  input.rows = 1;
+  const sendBtn = element("button", "ai-primary-button", "提问");
+  sendBtn.type = "submit";
+  askForm.append(input, sendBtn);
+  page.append(askForm);
+  page.append(element("p", "ai-hint", "Enter 发送，Shift + Enter 换行。"));
+
+  fetchBtn.addEventListener("click", () => {
+    aiConfig = {
+      baseUrl: baseField.input.value.trim(),
+      apiKey: keyField.input.value.trim(),
+      model: modelField.input.value.trim(),
+    };
+    fetchAiModels();
+  });
+
+  saveBtn.addEventListener("click", () => {
+    const next = {
+      baseUrl: baseField.input.value.trim(),
+      apiKey: keyField.input.value.trim(),
+      model: modelField.input.value.trim(),
+    };
+    if (!next.baseUrl || !next.apiKey || !next.model) {
+      showToast("Base URL、API Key 和模型都要填写", true);
+      return;
+    }
+    if (saveAiConfig(next)) {
+      head.querySelector(".ai-saved-badge").textContent = "已保存，下次打开自动读取";
+      showToast("AI 配置已保存");
+    }
+  });
+
+  askForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const q = input.value.trim();
+    if (!q) return;
+    aiConfig = {
+      baseUrl: baseField.input.value.trim() || aiConfig.baseUrl,
+      apiKey: keyField.input.value.trim() || aiConfig.apiKey,
+      model: modelField.input.value.trim() || aiConfig.model,
+    };
+    input.value = "";
+    askAi(q);
+  });
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      askForm.requestSubmit();
+    }
+  });
+
+  main.append(page);
+  renderAiChat();
+}
+
 document.addEventListener("click", (event) => {
   const control = event.target.closest("[data-action]");
   if (!control) return;
@@ -422,6 +713,8 @@ document.addEventListener("click", (event) => {
     exportArticles();
   } else if (action === "import-doc") {
     importDocInput.click();
+  } else if (action === "ai") {
+    navigate({ type: "ai" });
   }
 });
 
